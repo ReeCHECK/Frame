@@ -32,6 +32,16 @@
  function base64(bytes){let s='';for(let p=0;p<bytes.length;p+=32768)s+=String.fromCharCode(...bytes.subarray(p,p+32768));return btoa(s);}
  window.compressImage=async(input,settings,wasm)=>{
   const bytes=from64(input),info=header(bytes),image=await load(bytes,info),originalWidth=image.naturalWidth,originalHeight=image.naturalHeight;
+  if(settings.imageFormat==='heic'){
+   if(info.imageFormat!=='png')throw Error('请选择静态 PNG 图片。');
+   const canvas=document.createElement('canvas');
+   canvas.width=originalWidth;canvas.height=originalHeight;
+   const ctx=canvas.getContext('2d',{alpha:false});
+   ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(image,0,0);
+   const flat=await blob(canvas,'image/png');
+   canvas.width=canvas.height=1;
+   return {base64:base64(new Uint8Array(await flat.arrayBuffer())),width:originalWidth,height:originalHeight};
+  }
   const factor=settings.imageSize?Math.min(1,settings.imageSize/Math.max(originalWidth,originalHeight)):1,width=Math.max(1,Math.floor(originalWidth*factor)),height=Math.max(1,Math.floor(originalHeight*factor));
   const format=settings.imageFormat==='original'?info.imageFormat:settings.imageFormat,quality=Math.max(0,Math.min(100,Number(settings.imageQuality)));if(!['png','jpeg','webp'].includes(format)||!Number.isFinite(quality))throw Error('图片压缩设置无效。');
   let encoded;

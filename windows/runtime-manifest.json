@@ -1,6 +1,6 @@
 {
   "product": "Frame",
-  "version": "3.4.0",
+  "version": "3.6.0",
   "platform": "win32",
   "arch": "x64",
   "electron": {
@@ -22,6 +22,9 @@
       "PAG-GIF",
       "SVGA-PNG",
       "PAG-PNG",
+      "PNG-SVGA",
+      "PNG-PAG",
+      "PNG-HEIC",
       "IMAGE",
       "MP3",
       "MP4-PNG"
@@ -34,11 +37,11 @@
   "files": {
     "Frame.exe": {
       "bytes": 250046976,
-      "sha256": "037505eb91feaa6e2636dadee8fcdf9ca5b751eb670a29cdc92fd0855b630fd3"
+      "sha256": "0ef2379c05b108f1ce7b4dec3781f2180c4d7a03db20ae749c0dd98ae27c9174"
     },
     "resources/app.asar": {
-      "bytes": 4105168,
-      "sha256": "05310073b0ba3b4711bc813bf368fc10807cbb6c5609c63cc12014355b09b30e"
+      "bytes": 4134579,
+      "sha256": "ef30048f72bb93a4b563efd927f174236b3b8fefe98cbc1c5807d2e64e1569b2"
     },
     "resources/bin/ffmpeg.exe": {
       "bytes": 551424,

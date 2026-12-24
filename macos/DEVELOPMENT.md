@@ -1,6 +1,8 @@
-# Frame 3.4 开发说明
+# Frame 3.6 开发说明
 
 `Frame.swift` 包含 AppKit 宿主、AVFoundation / AVKit 媒体元数据与预览、队列管理、系统 WebKit 动效渲染、PAG 编码与 FFmpeg 子进程调用。`ui/` 为工作台 HTML、样式、交互和渲染页面。
+
+`PNGSequence.swift` 实现 PNG 序列导入与验证、SVGA 2.0 写入及透明 PAG 导出。PAG 沿用 App 内置的转换器和画质设置。
 
 正常用户只需使用 Frame.app，不需要编译工具。开发重建需要 Apple Command Line Tools 与 Python 3；设置 FRAME_BASE_APP 后运行 `./build.command`生成本目录 `build/Frame.app`，不会覆盖交付 App。资源从同级 App 复制，主界面的 CSS、JS 和播放器在构建时内嵌。
 

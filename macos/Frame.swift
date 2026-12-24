@@ -1,4 +1,5 @@
 import Cocoa
+import ImageIO
 import WebKit
 import UniformTypeIdentifiers
 import zlib
@@ -68,7 +69,9 @@ func inspectSVGA(_ input: Data, allowAudio:Bool=false) throws -> AnimationInfo {
 }
 
 @MainActor final class Entry {
-    let id = UUID().uuidString, url: URL, bytes: Int, tool:String
+    let id = UUID().uuidString, url: URL, tool:String
+    var bytes: Int
+    var sequence: PNGSequence?
     var info: AnimationInfo?, status = "loading", stage = "读取动画", progress = 0, error = "", output: URL?, outputBytes = 0
     var resultNote="",resultFrames=0,resultSettingsKey="",resultImageFormat=""
     var resultWidth=0,resultHeight=0
@@ -174,10 +177,13 @@ final class EncoderLog: @unchecked Sendable {
             if let i=args.firstIndex(of:flag),i+1<args.count,let n=Int(args[i+1]),allowed.contains(n) { if flag=="--png-fps" {settings.pngFPS=n};if flag=="--png-size" {settings.pngSize=n};if flag=="--gif-size" {settings.gifSize=n} }
         }
         if let i=args.firstIndex(of:"--output-quality"),i+1<args.count,let value=Int(args[i+1]),(0...100).contains(value) {
-            if activeTool=="svga-pag" {settings.pagQuality=value};if activeTool.hasSuffix("-gif") {settings.gifQuality=value};if activeTool=="mp3" {settings.audioQuality=value};if activeTool=="image" {settings.imageQuality=value}
+            if ["svga-pag","png-pag"].contains(activeTool) {settings.pagQuality=value};if activeTool.hasSuffix("-gif") {settings.gifQuality=value};if activeTool=="mp3" {settings.audioQuality=value};if ["image","png-heic"].contains(activeTool) {settings.imageQuality=value}
         }
         if let i=args.firstIndex(of:"--image-format"),i+1<args.count,["original","jpeg","webp"].contains(args[i+1]) {settings.imageFormat=args[i+1]}
         if let i=args.firstIndex(of:"--image-size"),i+1<args.count,let n=Int(args[i+1]),[0,640,1280,1920,2560,4096].contains(n) {settings.imageSize=n}
+        if let i=args.firstIndex(of:"--sequence-fps"), i+1<args.count, let fps=Int(args[i+1]), (1...60).contains(fps) {
+            settings.sequenceFPS=fps
+        }
         let saved=UserDefaults.standard.string(forKey:"outputDirectory")
         outputDir=smokeOutput ?? saved.map{URL(fileURLWithPath:$0)} ?? FileManager.default.urls(for:.downloadsDirectory,in:.userDomainMask)[0].appendingPathComponent("Frame Exports",isDirectory:true)
         if !smokeRun { pendingURLs += args.dropFirst().filter { ["svga","pag","mp3","mp4","jpg","jpeg","png","webp"].contains(URL(fileURLWithPath:$0).pathExtension.lowercased()) }.map { URL(fileURLWithPath:$0) } }
@@ -212,12 +218,28 @@ final class EncoderLog: @unchecked Sendable {
         NSApp.mainMenu=main
         for menu in [appMenu,fileMenu,help] { for item in menu.items where item.action != #selector(NSApplication.terminate(_:)) && item.action != #selector(NSWindow.performClose(_:)) { item.target=self } }
     }
-    @objc func about() { let alert=NSAlert();alert.messageText="Frame";alert.informativeText="本地媒体工具箱 3.4\nSVGA / PAG / MP3 / MP4\n本地处理，无需 Node.js 或 Chrome。\n基于 SVGAPlayer-Web 与腾讯 PAGConvertor。";alert.addButton(withTitle:"好");alert.runModal() }
+    @objc func about() { let alert=NSAlert();alert.messageText="Frame";alert.informativeText="本地媒体工具箱 3.6\nSVGA / PAG / MP3 / MP4\n本地处理，无需 Node.js 或 Chrome。\n基于 SVGAPlayer-Web 与腾讯 PAGConvertor。";alert.addButton(withTitle:"好");alert.runModal() }
     @objc func showHelp() { send(["type":"help"]) }
     @objc func chooseFiles() {
+        let tool=activeTool
         let panel=NSOpenPanel();panel.title="添加文件 · \(toolNames[activeTool] ?? "Frame")";panel.prompt="添加";panel.allowsMultipleSelection=true;panel.canChooseDirectories=false
         panel.allowedContentTypes=(activeTool=="image" ? imageExtensions : [toolExtensions[activeTool] ?? "svga"]).map{UTType(filenameExtension:$0) ?? .data}
-        panel.beginSheetModal(for:window) { [weak self] response in if response == .OK { self?.addFiles(panel.urls) } }
+        panel.beginSheetModal(for:window) { [weak self] response in
+            if response == .OK { self?.addFiles(panel.urls, sequenceTool:isPNGSequenceTool(tool) ? tool : nil) }
+        }
+    }
+    func chooseSequenceFolder() {
+        let tool = activeTool
+        guard isPNGSequenceTool(tool) else { return }
+        let panel = NSOpenPanel()
+        panel.title = "导入 PNG 序列文件夹"
+        panel.prompt = "导入"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.beginSheetModal(for: window) { [weak self] response in
+            if response == .OK { self?.addFiles(panel.urls, sequenceTool: tool) }
+        }
     }
     @objc func chooseOutput() {
         guard !busy else { return }
@@ -254,6 +276,7 @@ final class EncoderLog: @unchecked Sendable {
             uiReady=true;snapshot()
             if let smokeInput { addFiles([smokeInput]) };if !pendingURLs.isEmpty { let urls=pendingURLs;pendingURLs=[];addFiles(urls) }
         case "chooseFiles":chooseFiles()
+        case "chooseSequenceFolder":chooseSequenceFolder()
         case "setTool":if let tool=body["tool"] as? String { switchTool(tool) }
         case "settings":updateSettings(body)
         case "previewMedia":if let id=body["id"] as? String { previewMedia(id:id,result:body["result"] as? Bool ?? false) }
@@ -271,12 +294,16 @@ final class EncoderLog: @unchecked Sendable {
         default:break
         }
     }
-    func addFiles(_ urls: [URL]) {
+    func addFiles(_ urls: [URL], sequenceTool: String? = nil) {
+        let tool = sequenceTool ?? activeTool
+        let heic = tool=="png-heic"
+        if isPNGSequenceTool(tool) { addSequences(urls, tool: tool); return }
         var added:[Entry]=[],ignored=0
         for url in urls {
             let ext=url.pathExtension.lowercased()
             guard ["svga","pag","mp3","mp4","jpg","jpeg","png","webp"].contains(ext) else { ignored += 1;continue }
-            let tool:String=imageExtensions.contains(ext) ? "image" : toolExtensions[activeTool]==ext ? activeTool : (["svga":"svga-pag","pag":"pag-gif","mp3":"mp3","mp4":"mp4-png"][ext] ?? activeTool)
+            if heic && ext != "png" {ignored += 1;continue}
+            let tool:String=heic ? "png-heic" : imageExtensions.contains(ext) ? "image" : toolExtensions[activeTool]==ext ? activeTool : (["svga":"svga-pag","pag":"pag-gif","mp3":"mp3","mp4":"mp4-png"][ext] ?? activeTool)
             guard !entries.contains(where:{$0.url.standardizedFileURL==url.standardizedFileURL && $0.tool==tool}) else { continue }
             guard entries.count<100 else { ignored += 1;continue }
             let size=(try? url.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0
@@ -289,10 +316,11 @@ final class EncoderLog: @unchecked Sendable {
                 do {
                     guard e.bytes>0 && e.bytes <= (["mp3","mp4-png"].contains(e.tool) ? 2_147_483_648:e.tool.hasPrefix("pag-") ? 256*1024*1024:64*1024*1024) else { throw FrameError("文件为空或超出大小限制；音视频最大 2 GB，PAG 最大 256 MB，SVGA 最大 64 MB。") }
                     let info:AnimationInfo
-                    if e.tool=="image" {
+                    if e.tool=="image" || e.tool=="png-heic" {
                         let renderer=RenderEngine(root:root,host:web);defer {renderer.view.removeFromSuperview()};try await renderer.load(root:root)
                         let result=try await renderer.inspectImage(Data(contentsOf:e.url))
                         guard let w=result["width"] as? Int,let h=result["height"] as? Int,let format=result["imageFormat"] as? String else {throw FrameError("图片参数无效。")}
+                        if e.tool=="png-heic" && format != "png" {throw FrameError("请选择静态 PNG 图片。")}
                         info=AnimationInfo(width:w,height:h,fps:0,frames:1,imageFormat:format,alpha:result["alpha"] as? Bool ?? false)
                     } else if e.tool.hasPrefix("pag-") {
                         let renderer=RenderEngine(root:root,host:web);defer { renderer.view.removeFromSuperview() };try await renderer.load(root:root)
@@ -301,7 +329,8 @@ final class EncoderLog: @unchecked Sendable {
                         let result=try await renderer.prepare(data,pag:true,root:root)
                         let w=(result["width"] as? NSNumber)?.intValue ?? 0,h=(result["height"] as? NSNumber)?.intValue ?? 0,fps=(result["fps"] as? NSNumber)?.doubleValue ?? 0,duration=(result["duration"] as? NSNumber)?.doubleValue ?? 0
                         guard w>0 && h>0 && w<=4096 && h<=4096 && fps>0 && fps<=120 && duration>0 && duration<=600 else { throw FrameError("PAG 参数无效或超出范围。") }
-                        info=AnimationInfo(width:w,height:h,fps:Int(fps.rounded()),frames:Int(ceil(duration*fps)),seconds:duration,nominalFPS:fps)
+                        let frames=max(1,Int((duration*fps).rounded()))
+                        info=AnimationInfo(width:w,height:h,fps:Int(fps.rounded()),frames:frames,seconds:Double(frames)/fps,nominalFPS:fps)
                     } else if ["mp3","mp4-png"].contains(e.tool) { info=try await inspectMedia(e.url,kind:e.tool) }
                     else { let url=e.url,allow=e.tool != "svga-pag";info=try await Task.detached(priority:.userInitiated) { try inspectSVGA(Data(contentsOf:url),allowAudio:allow) }.value }
                     guard entries.contains(where:{$0.id==e.id}) else { continue }
@@ -316,6 +345,22 @@ final class EncoderLog: @unchecked Sendable {
     func select(_ id:String) { guard let e=entries.first(where:{$0.id==id}) else { return };selected=id;activeTool=e.tool;snapshot();loadPreview(e) }
     func loadPreview(_ e:Entry) {
         guard let info=e.info else { send(["type":"clearPreview"]);return }
+        if e.tool=="png-heic" {
+            if let data=try? Data(contentsOf:e.url) {send(["type":"sequencePreview","id":e.id,"info":info.json,"base64":data.base64EncodedString()])}
+            return
+        }
+        if let first = e.sequence?.frames.first {
+            let id = e.id
+            Task {
+                let data = try? await Task.detached(priority: .userInitiated) {
+                    try PNGSequence.readFrame(first).data.base64EncodedString()
+                }.value
+                guard selected == id else { return }
+                if let data { send(["type":"sequencePreview","id":id,"info":info.json,"base64":data]) }
+                else { send(["type":"clearPreview"]) }
+            }
+            return
+        }
         if e.tool=="image" {
             guard let data=try? Data(contentsOf:e.url) else {send(["type":"clearPreview"]);return}
             var payload:[String:Any]=["type":"imagePreview","id":e.id,"name":e.url.lastPathComponent,"base64":data.base64EncodedString(),"info":info.json]
@@ -370,7 +415,7 @@ final class EncoderLog: @unchecked Sendable {
                     }
                     if !smokeReexported,let i=args.firstIndex(of:"--smoke-reexport-quality"),i+1<args.count,let value=Int(args[i+1]),(0...100).contains(value) {
                         smokeReexported=true
-                        if activeTool=="svga-pag" {settings.pagQuality=value};if activeTool.hasSuffix("-gif") {settings.gifQuality=value};if activeTool=="mp3" {settings.audioQuality=value};if activeTool=="image" {settings.imageQuality=value}
+                        if ["svga-pag","png-pag"].contains(activeTool) {settings.pagQuality=value};if activeTool.hasSuffix("-gif") {settings.gifQuality=value};if activeTool=="mp3" {settings.audioQuality=value};if ["image","png-heic"].contains(activeTool) {settings.imageQuality=value}
                         print("SMOKE REEXPORT: \(value)%");startAll();return
                     }
                     smokeTimer?.invalidate();NSApp.terminate(nil)
@@ -447,8 +492,12 @@ struct ToolSettings {
     var quality="balanced", gifFPS=15, gifSize=480, background="white", pngFPS=0, pngSize=0
     var pagQuality=0,gifQuality=50,audioQuality=50,imageQuality=50,imageSize=0
     var imageFormat="original"
+    var sequenceFPS=24
     func fingerprint(_ tool:String,sourceFormat:String="")->String {
         switch tool {
+        case "png-heic":return "png-heic:\(imageQuality)"
+        case "png-svga":return "png-svga:\(sequenceFPS)"
+        case "png-pag":return "png-pag:\(sequenceFPS):\(pagQuality)"
         case "svga-pag":return "pag-video:\(pagQuality)"
         case "image":let format=imageFormat=="original" ? sourceFormat:imageFormat;return "image:\(format):\(imageSize):\(format=="png" ? "lossless":String(imageQuality))"
         case "mp3":return "mp3:\(audioQuality)"
@@ -457,11 +506,11 @@ struct ToolSettings {
         default:return tool
         }
     }
-    var json:[String:Any] { ["quality":quality,"gifFPS":gifFPS,"gifSize":gifSize,"background":background,"pngFPS":pngFPS,"pngSize":pngSize,"pagQuality":pagQuality,"gifQuality":gifQuality,"audioQuality":audioQuality,"imageQuality":imageQuality,"imageSize":imageSize,"imageFormat":imageFormat] }
+    var json:[String:Any] { ["quality":quality,"gifFPS":gifFPS,"gifSize":gifSize,"background":background,"pngFPS":pngFPS,"pngSize":pngSize,"pagQuality":pagQuality,"gifQuality":gifQuality,"audioQuality":audioQuality,"imageQuality":imageQuality,"imageSize":imageSize,"imageFormat":imageFormat,"sequenceFPS":sequenceFPS] }
 }
-let toolExtensions=["svga-pag":"svga","svga-gif":"svga","pag-gif":"pag","svga-png":"svga","pag-png":"pag","mp3":"mp3","mp4-png":"mp4","image":"png"]
+let toolExtensions=["svga-pag":"svga","svga-gif":"svga","pag-gif":"pag","svga-png":"svga","pag-png":"pag","mp3":"mp3","mp4-png":"mp4","image":"png","png-svga":"png","png-pag":"png","png-heic":"png"]
 let imageExtensions=["jpg","jpeg","png","webp"]
-let toolNames=["svga-pag":"SVGA → PAG","svga-gif":"SVGA → GIF","pag-gif":"PAG → GIF","svga-png":"SVGA → PNG 序列","pag-png":"PAG → PNG 序列","mp3":"MP3 压缩","mp4-png":"MP4 → PNG 序列","image":"图片压缩"]
+let toolNames=["svga-pag":"SVGA → PAG","svga-gif":"SVGA → GIF","pag-gif":"PAG → GIF","svga-png":"SVGA → PNG 序列","pag-png":"PAG → PNG 序列","mp3":"MP3 压缩","mp4-png":"MP4 → PNG 序列","image":"图片压缩","png-svga":"PNG 序列 → SVGA","png-pag":"PNG 序列 → PAG","png-heic":"PNG → HEIC"]
 
 func inspectMedia(_ url:URL,kind:String) async throws -> AnimationInfo {
     let asset=AVURLAsset(url:url),duration=try await asset.load(.duration).seconds
@@ -486,6 +535,7 @@ func inspectMedia(_ url:URL,kind:String) async throws -> AnimationInfo {
         applySettings(body);UserDefaults.standard.set(settings.json,forKey:"toolSettings.v32");snapshot()
     }
     func applySettings(_ body:[String:Any]) {
+        if let fps = body["sequenceFPS"] as? Int, (1...60).contains(fps) { settings.sequenceFPS = fps }
         if let value=body["pagQuality"] as? Int,(0...100).contains(value) {settings.pagQuality=value}
         if let value=body["gifQuality"] as? Int,(0...100).contains(value) {settings.gifQuality=value}
         if let value=body["audioQuality"] as? Int,(0...100).contains(value) {settings.audioQuality=value}
@@ -551,12 +601,41 @@ func inspectMedia(_ url:URL,kind:String) async throws -> AnimationInfo {
         } else { entry.outputBytes=(try? target.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0 }
     }
     func convert(_ entry:Entry) async throws {
+        if entry.sequence != nil { try await convertPNGSequence(entry); return }
         if entry.tool=="svga-pag" { try await convertSVGAToPAG(entry);return }
         guard let info=entry.info else { throw FrameError("缺少媒体参数。") }
         let temp=FileManager.default.temporaryDirectory.appendingPathComponent("frame-"+UUID().uuidString,isDirectory:true)
         try FileManager.default.createDirectory(at:temp,withIntermediateDirectories:true);tempDir=temp
         defer { engine?.view.removeFromSuperview();engine=nil;encoder=nil;tempDir=nil;try? FileManager.default.removeItem(at:temp) }
         let stem=entry.url.deletingPathExtension().lastPathComponent
+        if entry.tool=="png-heic" {
+            let renderer=RenderEngine(root:root,host:web)
+            engine=renderer
+            try await renderer.load(root:root)
+            if stopRequested {throw CancellationError()}
+            entry.stage="合成白底";entry.progress=15;snapshot()
+            var options=settings
+            options.imageFormat="heic"
+            let result=try await renderer.compressImage(Data(contentsOf:entry.url),settings:options,root:root)
+            guard let b64=result["base64"] as? String,let png=Data(base64Encoded:b64) else {throw FrameError("图片解码失败。")}
+            if stopRequested {throw CancellationError()}
+            entry.stage="编码 HEIC";entry.progress=55;snapshot()
+            let target=temp.appendingPathComponent("image.heic"),quality=settings.imageQuality
+            try await Task.detached(priority:.userInitiated) {
+                guard let src=CGImageSourceCreateWithData(png as CFData,nil),
+                      let image=CGImageSourceCreateImageAtIndex(src,0,nil),
+                      let dest=CGImageDestinationCreateWithURL(target as CFURL,UTType.heic.identifier as CFString,1,nil)
+                else {throw FrameError("无法创建 HEIC，请检查图片和系统支持。")}
+                let props=[kCGImageDestinationLossyCompressionQuality:0.4+Double(quality)*0.0058]
+                CGImageDestinationAddImage(dest,image,props as CFDictionary)
+                guard CGImageDestinationFinalize(dest) else {throw FrameError("HEIC 编码失败，请检查图片尺寸。")}
+            }.value
+            if stopRequested {throw CancellationError()}
+            try publish(target,entry:entry,stem:stem,ext:"heic")
+            entry.resultWidth=info.width;entry.resultHeight=info.height;entry.resultImageFormat="heic"
+            entry.resultNote="HEIC · 白底 · 画质 \(quality)%"
+            return
+        }
         if entry.tool=="image" {
             let renderer=RenderEngine(root:root,host:web);engine=renderer;try await renderer.load(root:root);if stopRequested {throw CancellationError()};entry.stage="压缩图片";entry.progress=15;snapshot()
             let result=try await renderer.compressImage(Data(contentsOf:entry.url),settings:settings,root:root)
@@ -661,7 +740,12 @@ func inspectMedia(_ url:URL,kind:String) async throws -> AnimationInfo {
     }
 }
 
-let application=NSApplication.shared
-application.setActivationPolicy(CommandLine.arguments.contains("--smoke-test") ? .accessory : .regular)
-let delegate=MainActor.assumeIsolated { App() };application.delegate=delegate
-application.run()
+@main struct FrameMain {
+    @MainActor static func main() {
+        let application = NSApplication.shared
+        application.setActivationPolicy(CommandLine.arguments.contains("--smoke-test") ? .accessory : .regular)
+        let delegate = App()
+        application.delegate = delegate
+        withExtendedLifetime(delegate) { application.run() }
+    }
+}

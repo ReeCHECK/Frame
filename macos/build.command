@@ -41,7 +41,7 @@ lipo -create "$BUILD_ROOT/PAGQualityBridge-arm64" "$BUILD_ROOT/PAGQualityBridge-
 codesign --force --sign - "$APP_TARGET/Contents/Resources/bin/H264EncoderTools/H264EncoderTools"
 for ARCH in arm64 x86_64; do
   print "构建 $ARCH…"
-  "$SWIFT_EXEC" -swift-version 5 -O -module-cache-path "$BUILD_ROOT/ModuleCache" "${OVERLAY_FLAGS[@]}" -sdk "$(xcrun --show-sdk-path)" -target "$ARCH-apple-macosx13.0" "$SOURCE_ROOT/Frame.swift" -o "$BUILD_ROOT/Frame-$ARCH"
+  "$SWIFT_EXEC" -swift-version 5 -O -module-cache-path "$BUILD_ROOT/ModuleCache" "${OVERLAY_FLAGS[@]}" -sdk "$(xcrun --show-sdk-path)" -target "$ARCH-apple-macosx13.0" "$SOURCE_ROOT/Frame.swift" "$SOURCE_ROOT/PNGSequence.swift" -o "$BUILD_ROOT/Frame-$ARCH"
 done
 lipo -create "$BUILD_ROOT/Frame-arm64" "$BUILD_ROOT/Frame-x86_64" -output "$APP_TARGET/Contents/MacOS/Frame"
 codesign --force --sign - "$APP_TARGET"

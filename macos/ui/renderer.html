@@ -1,6 +1,18 @@
 <!doctype html><meta charset="utf-8"><style>html,body{margin:0}#render{width:750px;height:750px}</style><div id="render"></div><script src="../vendor/images/image-codecs.js"></script><script src="image-renderer.js"></script><script src="../vendor/svga.min.js"></script><script src="../vendor/libpag.js"></script><script>
 window.__FRAME_OFFSCREEN_RENDERER=true;window.requestAnimationFrame=callback=>setTimeout(()=>callback(performance.now()),16);window.cancelAnimationFrame=id=>clearTimeout(id);
-let sourceType='svga',renderPlayer,pagView;
+let sourceType='svga',renderPlayer,pagView,pagModule;
+async function initPAG(wasm) {
+ const PAG = await libpag.PAGInit({wasmBinary:decode64(wasm)});
+ // Frame export takes a still at each seek target. Starting playback here
+ // races with the renderer's pause and can abort Chromium's play promise.
+ const seek = PAG.VideoReader.prototype.seek;
+ PAG.VideoReader.prototype.seek = function(time) {
+  // Sample inside the frame interval. Seeking exactly at a timestamp can
+  // round down to the previous sample in the media element.
+  return seek.call(this, time + 0.25 / this.frameRate, false);
+ };
+ return PAG;
+}
 const decode64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
 window.loadAnimation=base64=>new Promise((resolve,reject)=>{
  sourceType='svga';window.renderPlayer=renderPlayer=new SVGA.Player('#render');const timeout=setTimeout(()=>reject(new Error('SVGA 读取超时')),60000);
@@ -9,7 +21,7 @@ window.loadAnimation=base64=>new Promise((resolve,reject)=>{
  },error=>{clearTimeout(timeout);reject(new Error(String(error)))});
 });
 window.loadPAG=async(base64,wasm)=>{
- sourceType='pag';window.pagPhase="initializing";const PAG=await libpag.PAGInit({wasmBinary:decode64(wasm)});window.pagPhase="loading file";const data=decode64(base64),file=await PAG.PAGFile.load(data.buffer);
+ sourceType='pag';window.pagPhase="initializing";const PAG=await (pagModule ??= initPAG(wasm));window.pagPhase="loading file";const data=decode64(base64),file=await PAG.PAGFile.load(data.buffer);
  const stage=document.getElementById('render'),canvas=document.createElement('canvas');canvas.width=file.width();canvas.height=file.height();stage.replaceChildren(canvas);
  window.pagPhase="creating view";pagView=await PAG.PAGView.init(file,canvas,{useCanvas2D:true,useScale:false,firstFrame:false});window.pagPhase="ready";
  return {width:file.width(),height:file.height(),fps:file.frameRate(),duration:file.duration()/1e6};
